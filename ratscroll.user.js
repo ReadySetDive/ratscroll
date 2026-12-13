@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ratscroll
 // @description  Instagram web without Reels, ads, suggested posts or app nags
-// @version      2.1.0
+// @version      2.2.0
 // @match        https://www.instagram.com/*
 // @run-at       document-start
 // @inject-into  page
@@ -12,10 +12,31 @@
 
 (() => {
 // keep in sync with @version (read by ratscroll-update-badge.user.js)
-document.documentElement.dataset.noReelsVersion = '2.1.0';
+document.documentElement.dataset.noReelsVersion = '2.2.0';
 
-const OPT = { ads: true, suggested: true, prompts: true, followingFeed: false };
-const STATS = window.__noReels = { reel: 0, ad: 0, suggested: 0, domFallback: 0 };
+// noTelemetry: blocks Instagram's analytics beacons. Off by default: Meta uses some of these
+// signals for bot detection, so it may cause occasional "confirm it's you" checks.
+const OPT = { ads: true, suggested: true, prompts: true, followingFeed: false, noTelemetry: false };
+const STATS = window.__noReels = { reel: 0, ad: 0, suggested: 0, domFallback: 0, telemetry: 0 };
+
+/* ---------- 0. Optional: drop analytics/logging requests ----------
+   Endpoint patterns are best guesses (Meta's "banzai" /ajax/bz, logging_client_events,
+   falco). Verify in the Network tab and adjust TELEMETRY. Never add GraphQL "Seen"
+   mutations here: those drive read receipts / seen state. */
+if (OPT.noTelemetry) {
+  const TELEMETRY = /\/(logging_client_events|ajax\/bz|ajax\/logging|logging\/falco)\b/i;
+  const bad = u => { try { return TELEMETRY.test(String(u?.url ?? u)); } catch { return false; } };
+  const ok = () => new Response('{"status":"ok"}', { status: 200, headers: { 'content-type': 'application/json' } });
+  const _fetch = window.fetch;
+  window.fetch = function (input) { if (bad(input)) { STATS.telemetry++; return Promise.resolve(ok()); } return _fetch.apply(this, arguments); };
+  const _open = XMLHttpRequest.prototype.open, _send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (m, u) { this.__nr = bad(u); return _open.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function () { if (this.__nr) { STATS.telemetry++; return; } return _send.apply(this, arguments); };
+  if (navigator.sendBeacon) {
+    const _beacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = (u, d) => bad(u) ? (STATS.telemetry++, true) : _beacon(u, d);
+  }
+}
 
 /* ---------- 1. Data layer: drop items before React renders them ---------- */
 // Field names from "Instagram Distraction Free" (GreasyFork 562400) + product_type 'clips'. Verify with __noReels.
@@ -112,8 +133,8 @@ function unlockScroll() {
    and single /reel/ pages. Two layers:
    a) any vertical scroll-snap container holding a <video> is frozen at the
       position it had when found (overflow hidden + scroll reset);
-   b) backup: inside the DM viewer (identified by a "Send to chat" leaf),
-      block touchmove / wheel so swipe gestures do nothing. */
+   b) whenever a full-screen reel is on screen, block touchmove / wheel /
+      pointermove so swipe gestures do nothing (see guard()). */
 function jailScrollers() {
   document.querySelectorAll('video').forEach(v => {
     if (v.closest('[data-nr-jail]')) return;
@@ -129,23 +150,30 @@ function jailScrollers() {
     }
   });
 }
-const stop = e => { e.preventDefault(); e.stopPropagation(); };
-function jailDmViewer() {
-  document.querySelectorAll('span,div,button').forEach(el => {
-    if (el.children.length || !/^Send to chat$/i.test(el.textContent.trim())) return;
-    let root = el;
-    while (root.parentElement && root.parentElement !== document.body && root.getBoundingClientRect().height < innerHeight * 0.8) root = root.parentElement;
-    if (root.dataset.nrJail) return;
-    root.dataset.nrJail = 'dm';
-    root.addEventListener('touchmove', stop, { passive: false, capture: true });
-    root.addEventListener('wheel', stop, { passive: false, capture: true });
-  });
+// b) Full-screen reel on screen = no scroll/swipe gestures at all.
+//    "Full-screen" = a <video> at least 85% of the viewport tall. Feed videos max out
+//    at 4:5 (~75% of a phone's Safari viewport), so they are not affected.
+//    Sheets opened over the reel (comments = [role=dialog] not containing the video) still scroll.
+function fullscreenReel() {
+  for (const v of document.querySelectorAll('video')) {
+    const r = v.getBoundingClientRect();
+    if (r.height >= innerHeight * 0.85 && r.bottom > 0 && r.top < innerHeight) return v;
+  }
+  return null;
 }
+function guard(e) {
+  const v = fullscreenReel();
+  if (!v) return;
+  const dlg = e.target.closest?.('[role="dialog"]');
+  if (dlg && !dlg.contains(v)) return;
+  if (e.cancelable) e.preventDefault();
+  e.stopPropagation();
+}
+for (const t of ['touchmove', 'wheel', 'pointermove']) addEventListener(t, guard, { passive: false, capture: true });
 
 function sweep() {
   route();
   jailScrollers();
-  jailDmViewer();
 
   document.querySelectorAll('article:not([data-nr])').forEach(a => {
     if (a.querySelector('a[href^="/reel/"]')) return blank(a, 'reel');

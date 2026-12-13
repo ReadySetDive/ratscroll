@@ -41,15 +41,16 @@ Built for one person's iPhone (Safari + the Userscripts app). Native-app usage i
    - **Dialogs ("Turn on notifications", "Add Instagram to your home screen"):** clicks **Not now / Cancel / Close** so Instagram itself removes the backdrop and scroll lock. Hiding the dialog is the fallback, after which `unlockScroll()` forces `overflow` back on.
 5. **Reel jail.** Stops swiping from the reel you opened into "Suggested" reels:
    - (a) A vertical **scroll-snap** container that holds a `<video>` is frozen at its current `scrollTop`.
-   - (b) Backup for the **DM reel viewer**, an overlay where the URL stays `/direct/t/{thread}/`, the header reads "‹ Suggested", and a "Send to chat" bar sits at the bottom. The script finds the "Send to chat" leaf, climbs to an ancestor at least 80% of the viewport tall, and blocks `touchmove` and `wheel` inside it.
-6. **Scheduling.** A `MutationObserver` calls `requestAnimationFrame(sweep)`, so it runs once per frame just before paint. A 1s `setInterval(sweep)` is the safety net.
+   - (b) **Full-screen reel = no scrolling.** While any `<video>` at least 85% of the viewport tall is on screen, capture-phase `touchmove`, `wheel` and `pointermove` listeners on `window` cancel the gesture. Feed videos are at most 4:5, about 75% of a phone's Safari viewport, so they aren't affected. Sheets over the reel, such as comments (a `[role=dialog]` that doesn't contain the video), still scroll. This covers the **DM reel viewer**, an overlay where the URL stays `/direct/t/{thread}/` and the header reads "‹ Suggested", without depending on any of its text. (v2.1 matched the "Send to chat" label instead. That was fragile and could have blocked DM scrolling. It was removed in v2.2.)
+6. **Optional telemetry block (`OPT.noTelemetry`, off by default).** Wraps `fetch`, XHR and `sendBeacon`, and fakes success for URLs matching `TELEMETRY` (`logging_client_events`, `/ajax/bz`, `/ajax/logging`, `logging/falco`). Those patterns are guesses, so verify them in the Network tab. **Never block GraphQL "Seen" mutations**, because they drive read receipts and seen state. Risk: Meta uses some of these signals for bot detection, so expect occasional "confirm it's you" checks. Bans for passive blocking aren't known. Counted in `__noReels.telemetry`.
+7. **Scheduling.** A `MutationObserver` calls `requestAnimationFrame(sweep)`, so it runs once per frame just before paint. A 1s `setInterval(sweep)` is the safety net.
 
 ### Debugging hooks
 
 - `__noReels` in the page console gives `{ reel, ad, suggested, domFallback }` counters.
   - `undefined`: page-context injection failed (CSP or manager). Only CSS and DOM behavior that doesn't need page access might still work. Check the manager's injection mode.
   - Data counters at 0 while `domFallback` climbs: **Instagram renamed the feed fields.** Open a feed GraphQL response in the Network tab and update `why()` / `clean()`.
-- Every element the script touches gets a `data-nr="<reason>"` attribute (`reel`, `ad`, `suggested`, `applink`, `apptext`, `prompt`) or `data-nr-jail="snap|dm"`:
+- Every element the script touches gets a `data-nr="<reason>"` attribute (`reel`, `ad`, `suggested`, `applink`, `apptext`, `prompt`) or `data-nr-jail="snap"`:
   ```js
   [...document.querySelectorAll('[data-nr],[data-nr-jail]')].map(e => [e.dataset.nr || e.dataset.nrJail, e.tagName, e.className.slice(0, 30)])
   ```
@@ -85,7 +86,7 @@ Built for one person's iPhone (Safari + the Userscripts app). Native-app usage i
 | Feed reels | `product_type === 'clips'` | Field rename | `article` with an `a[href^="/reel/"]` link | Look for the reels icon svg inside the article; compare one in DevTools |
 | Ads | Data fields | Field rename | Text `Ad`/`Sponsored` + CTA text | If Meta scrambles the label as it does on Facebook (per-letter spans, fake characters), match on the CTA bar plus the absence of a timestamp link, or compare `innerText` |
 | Suggested | Data fields | Field rename | Text label (English only) | Hide everything after the "You're all caught up" marker (`img[src*="illo-confirm-refresh"]`) |
-| Reel swiping | Scroll-snap freeze | Viewer stops using scroll-snap (transform-based carousel) | DM viewer touch/wheel block | Block the "next reels" GraphQL request: find its `fb_api_req_friendly_name` in the Network tab and drop it in a `fetch`/XHR wrapper |
+| Reel swiping | Scroll-snap freeze + full-screen-video gesture block | Reel viewer shrinks below 85% height, or swipes run on events we don't cancel | Each layer backs up the other | Block the "next reels" GraphQL request: find its `fb_api_req_friendly_name` in the Network tab and drop it in a `fetch`/XHR wrapper |
 | App banners | Text/href + fixed-ancestor climb | Copy changes | Href list | Add strings; never loosen the climb guards |
 
 ### Lessons learned (don't repeat these)
@@ -116,6 +117,8 @@ Built for one person's iPhone (Safari + the Userscripts app). Native-app usage i
 - [ ] No "Use the app" bar. Notification prompts are dismissed and the page still scrolls.
 - [ ] Opening a reel from a DM plays it, but swiping up does **not** go into "Suggested" reels.
 - [ ] Opening `/reel/{id}/` directly plays that one reel only.
+- [ ] On an open reel, the comments sheet still scrolls, and the back button still works.
+- [ ] The feed scrolls normally past regular (non-reel) video posts.
 - [ ] DMs send and receive. Photos and videos in DMs load.
 
 ## License
